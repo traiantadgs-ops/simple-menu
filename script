@@ -1,0 +1,296 @@
+-- Simple TP Menu (Top-Right Toggle + Path/Expression Input + Clear + Force TP)
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+local function getParentGui()
+    local ok, gui = pcall(function()
+        return gethui and gethui()
+    end)
+    if ok and gui then return gui end
+
+    local cgOk = pcall(function()
+        return CoreGui
+    end)
+    if cgOk and CoreGui then return CoreGui end
+
+    return player:WaitForChild("PlayerGui")
+end
+
+local function getHRP()
+    local char = player.Character
+    if not char or not char.Parent then
+        char = player.CharacterAdded:Wait()
+    end
+    return char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 5)
+end
+
+local function isNonWorldObject(inst)
+    return inst:IsA("LuaSourceContainer")
+        or inst:IsA("ValueBase")
+        or inst:IsA("GuiBase")
+        or inst:IsA("Tween")
+        or inst:IsA("Animation")
+        or inst:IsA("Sound")
+end
+
+local function resolveTargetCFrame(val)
+    if typeof(val) == "CFrame" then
+        return val * CFrame.new(0, 2, 0)
+    end
+    if typeof(val) == "Vector3" then
+        return CFrame.new(val + Vector3.new(0, 2, 0))
+    end
+    if typeof(val) ~= "Instance" then
+        return nil
+    end
+
+    if isNonWorldObject(val) then
+        return nil, "Это скрипт/значение/UI, а не объект в мире"
+    end
+
+    if val:IsA("BasePart") then
+        return val.CFrame * CFrame.new(0, 2, 0)
+    end
+
+    if val:IsA("Attachment") then
+        return val.WorldCFrame * CFrame.new(0, 2, 0)
+    end
+
+    if val:IsA("Model") then
+        if val.PrimaryPart then
+            return val.PrimaryPart.CFrame * CFrame.new(0, 2, 0)
+        end
+        local okPivot, pivot = pcall(function()
+            return val:GetPivot()
+        end)
+        if okPivot and typeof(pivot) == "CFrame" then
+            return pivot * CFrame.new(0, 2, 0)
+        end
+    end
+
+    local okPivot, pivot = pcall(function()
+        return val:GetPivot()
+    end)
+    if okPivot and typeof(pivot) == "CFrame" and pivot.Position ~= Vector3.zero then
+        return pivot * CFrame.new(0, 2, 0)
+    end
+
+    local anyPart = val:FindFirstChildWhichIsA("BasePart", true)
+    if anyPart then
+        return anyPart.CFrame * CFrame.new(0, 2, 0)
+    end
+
+    local anyAtt = val:FindFirstChildWhichIsA("Attachment", true)
+    if anyAtt then
+        return anyAtt.WorldCFrame * CFrame.new(0, 2, 0)
+    end
+
+    if okPivot and typeof(pivot) == "CFrame" then
+        return pivot * CFrame.new(0, 2, 0)
+    end
+
+    return nil, "Не удалось найти координаты у объекта"
+end
+
+local function evaluateInput(rawText)
+    local text = tostring(rawText or ""):match("^%s*(.-)%s*$")
+    if text == "" then
+        return nil, "Введите путь или выражение"
+    end
+
+    if text:sub(1, 1) == "." then
+        text = "workspace" .. text
+    end
+
+    local env = {
+        workspace = workspace,
+        Workspace = workspace,
+        game = game,
+        Players = Players,
+        player = player,
+        LocalPlayer = player,
+    }
+    setmetatable(env, { __index = _G })
+
+    local fn, compileErr = loadstring("return " .. text)
+    if not fn then
+        fn, compileErr = loadstring(text)
+    end
+    if not fn then
+        return nil, "Ошибка в выражении: " .. tostring(compileErr)
+    end
+
+    if typeof(setfenv) == "function" then
+        pcall(setfenv, fn, env)
+    end
+
+    local ok, result = pcall(fn)
+    if not ok then
+        return nil, "Ошибка выполнения: " .. tostring(result)
+    end
+
+    return result, nil
+end
+
+local function teleportToInput(rawText)
+    local target, err = evaluateInput(rawText)
+    if err then
+        return false, err
+    end
+    if not target then
+        return false, "Объект не найден (nil)"
+    end
+
+    local cf, cfErr = resolveTargetCFrame(target)
+    if not cf then
+        return false, cfErr or "У цели нет позиции"
+    end
+
+    local hrp = getHRP()
+    if not hrp then
+        return false, "Нет HumanoidRootPart"
+    end
+
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    hrp.CFrame = cf
+    hrp.AssemblyLinearVelocity = Vector3.zero
+
+    local name = typeof(target) == "Instance" and target.Name or typeof(target)
+    return true, "ТП к: " .. tostring(name)
+end
+
+local guiRoot = getParentGui()
+local oldGui = guiRoot:FindFirstChild("QuickTpMenuGui")
+if oldGui then
+    oldGui:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "QuickTpMenuGui"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiRoot
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "ToggleButton"
+toggleBtn.Size = UDim2.fromOffset(110, 34)
+toggleBtn.Position = UDim2.new(1, -122, 0, 12)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(32, 34, 40)
+toggleBtn.TextColor3 = Color3.fromRGB(245, 245, 250)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Text = "TP Menu"
+toggleBtn.Parent = screenGui
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 8)
+toggleCorner.Parent = toggleBtn
+
+local panel = Instance.new("Frame")
+panel.Name = "MenuPanel"
+panel.Size = UDim2.fromOffset(290, 132)
+panel.Position = UDim2.new(1, -302, 0, 54)
+panel.BackgroundColor3 = Color3.fromRGB(24, 26, 31)
+panel.BorderSizePixel = 0
+panel.Visible = true
+panel.Parent = screenGui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 10)
+panelCorner.Parent = panel
+
+local panelStroke = Instance.new("UIStroke")
+panelStroke.Color = Color3.fromRGB(60, 64, 75)
+panelStroke.Thickness = 1
+panelStroke.Parent = panel
+
+-- Поле ввода (слева сверху)
+local inputBox = Instance.new("TextBox")
+inputBox.Name = "PathInput"
+inputBox.Size = UDim2.new(1, -84, 0, 36)
+inputBox.Position = UDim2.fromOffset(10, 12)
+inputBox.BackgroundColor3 = Color3.fromRGB(38, 41, 49)
+inputBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+inputBox.PlaceholderColor3 = Color3.fromRGB(150, 155, 170)
+inputBox.PlaceholderText = "workspace.BallPitInvitations:GetChildren()[3]"
+inputBox.Text = ""
+inputBox.ClearTextOnFocus = false
+inputBox.Font = Enum.Font.Code
+inputBox.TextSize = 12
+inputBox.TextXAlignment = Enum.TextXAlignment.Left
+inputBox.Parent = panel
+
+local inputCorner = Instance.new("UICorner")
+inputCorner.CornerRadius = UDim.new(0, 7)
+inputCorner.Parent = inputBox
+
+local inputPad = Instance.new("UIPadding")
+inputPad.PaddingLeft = UDim.new(0, 8)
+inputPad.PaddingRight = UDim.new(0, 8)
+inputPad.Parent = inputBox
+
+-- Кнопка Clear (справа от поля ввода)
+local clearBtn = Instance.new("TextButton")
+clearBtn.Name = "ClearButton"
+clearBtn.Size = UDim2.fromOffset(58, 36)
+clearBtn.Position = UDim2.new(1, -68, 0, 12)
+clearBtn.BackgroundColor3 = Color3.fromRGB(65, 69, 82)
+clearBtn.TextColor3 = Color3.fromRGB(240, 242, 248)
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.TextSize = 12
+clearBtn.Text = "Clear"
+clearBtn.Parent = panel
+
+local clearCorner = Instance.new("UICorner")
+clearCorner.CornerRadius = UDim.new(0, 7)
+clearCorner.Parent = clearBtn
+
+-- Кнопка телепорта
+local tpBtn = Instance.new("TextButton")
+tpBtn.Name = "TeleportButton"
+tpBtn.Size = UDim2.new(1, -20, 0, 36)
+tpBtn.Position = UDim2.fromOffset(10, 56)
+tpBtn.BackgroundColor3 = Color3.fromRGB(58, 125, 255)
+tpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+tpBtn.Font = Enum.Font.GothamBold
+tpBtn.TextSize = 14
+tpBtn.Text = "Телепортироваться"
+tpBtn.Parent = panel
+
+local tpCorner = Instance.new("UICorner")
+tpCorner.CornerRadius = UDim.new(0, 7)
+tpCorner.Parent = tpBtn
+
+-- Строка статуса
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Name = "StatusLabel"
+statusLabel.Size = UDim2.new(1, -20, 0, 24)
+statusLabel.Position = UDim2.fromOffset(10, 98)
+statusLabel.BackgroundTransparency = 1
+statusLabel.TextColor3 = Color3.fromRGB(185, 190, 205)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Text = "Готово"
+statusLabel.Parent = panel
+
+toggleBtn.MouseButton1Click:Connect(function()
+    panel.Visible = not panel.Visible
+    toggleBtn.Text = panel.Visible and "TP Menu" or "Open TP"
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+    inputBox.Text = ""
+    statusLabel.Text = "Очищено"
+    statusLabel.TextColor3 = Color3.fromRGB(185, 190, 205)
+end)
+
+tpBtn.MouseButton1Click:Connect(function()
+    local ok, msg = teleportToInput(inputBox.Text)
+    statusLabel.Text = msg
+    statusLabel.TextColor3 = ok and Color3.fromRGB(110, 230, 140) or Color3.fromRGB(255, 115, 115)
+end)
