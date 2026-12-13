@@ -1,296 +1,370 @@
--- Simple TP Menu (Top-Right Toggle + Path/Expression Input + Clear + Force TP)
+-- BABFT Physics Ring + Magnet & Noclip (Target: workspace.Blocks.traianuutcaa)
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
 
+local TARGET_FOLDER_NAME = "traianuutcaa"
+local RING_RADIUS = 40
+local RING_HEIGHT = 4
+local MAGNET_PULL_MULT = 24
+local MAGNET_MAX_VEL = 340
+local ROTATION_SPEED = 1
+local RING_PULL_MULT = 26
+local MAX_VELOCITY = 360
+local MAX_MOVE_PER_FRAME = 1500
+local SYNC_INTERVAL = 0.1
+
+local ringEnabled = false
+local magnetEnabled = false
+local capturedParts = {}
+local capturedSet = {}
+local savedCanCollide = {}
+local spinAngle = 0
+local moveCursor = 1
+
 local function getParentGui()
-    local ok, gui = pcall(function()
-        return gethui and gethui()
-    end)
-    if ok and gui then return gui end
+	local ok, gui = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok and gui then return gui end
 
-    local cgOk = pcall(function()
-        return CoreGui
-    end)
-    if cgOk and CoreGui then return CoreGui end
+	local cgOk = pcall(function()
+		return CoreGui
+	end)
+	if cgOk and CoreGui then return CoreGui end
 
-    return player:WaitForChild("PlayerGui")
+	return player:WaitForChild("PlayerGui")
 end
 
 local function getHRP()
-    local char = player.Character
-    if not char or not char.Parent then
-        char = player.CharacterAdded:Wait()
-    end
-    return char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 5)
+	local char = player.Character
+	if not char or not char.Parent then
+		char = player.CharacterAdded:Wait()
+	end
+	return char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 5)
 end
 
-local function isNonWorldObject(inst)
-    return inst:IsA("LuaSourceContainer")
-        or inst:IsA("ValueBase")
-        or inst:IsA("GuiBase")
-        or inst:IsA("Tween")
-        or inst:IsA("Animation")
-        or inst:IsA("Sound")
+local function setCharacterNoclip(enabled)
+	local char = player.Character
+	if not char then return end
+
+	if enabled then
+		for _, inst in ipairs(char:GetDescendants()) do
+			if inst:IsA("BasePart") then
+				if savedCanCollide[inst] == nil then
+					savedCanCollide[inst] = inst.CanCollide
+				end
+				inst.CanCollide = false
+			end
+		end
+	else
+		for part, oldCollide in pairs(savedCanCollide) do
+			if part and part.Parent then
+				pcall(function()
+					part.CanCollide = oldCollide
+				end)
+			end
+		end
+		table.clear(savedCanCollide)
+	end
 end
 
-local function resolveTargetCFrame(val)
-    if typeof(val) == "CFrame" then
-        return val * CFrame.new(0, 2, 0)
-    end
-    if typeof(val) == "Vector3" then
-        return CFrame.new(val + Vector3.new(0, 2, 0))
-    end
-    if typeof(val) ~= "Instance" then
-        return nil
-    end
-
-    if isNonWorldObject(val) then
-        return nil, "Это скрипт/значение/UI, а не объект в мире"
-    end
-
-    if val:IsA("BasePart") then
-        return val.CFrame * CFrame.new(0, 2, 0)
-    end
-
-    if val:IsA("Attachment") then
-        return val.WorldCFrame * CFrame.new(0, 2, 0)
-    end
-
-    if val:IsA("Model") then
-        if val.PrimaryPart then
-            return val.PrimaryPart.CFrame * CFrame.new(0, 2, 0)
-        end
-        local okPivot, pivot = pcall(function()
-            return val:GetPivot()
-        end)
-        if okPivot and typeof(pivot) == "CFrame" then
-            return pivot * CFrame.new(0, 2, 0)
-        end
-    end
-
-    local okPivot, pivot = pcall(function()
-        return val:GetPivot()
-    end)
-    if okPivot and typeof(pivot) == "CFrame" and pivot.Position ~= Vector3.zero then
-        return pivot * CFrame.new(0, 2, 0)
-    end
-
-    local anyPart = val:FindFirstChildWhichIsA("BasePart", true)
-    if anyPart then
-        return anyPart.CFrame * CFrame.new(0, 2, 0)
-    end
-
-    local anyAtt = val:FindFirstChildWhichIsA("Attachment", true)
-    if anyAtt then
-        return anyAtt.WorldCFrame * CFrame.new(0, 2, 0)
-    end
-
-    if okPivot and typeof(pivot) == "CFrame" then
-        return pivot * CFrame.new(0, 2, 0)
-    end
-
-    return nil, "Не удалось найти координаты у объекта"
+local function getTargetFolder()
+	local blocksFolder = workspace:FindFirstChild("Blocks")
+	if not blocksFolder then return nil end
+	return blocksFolder:FindFirstChild(TARGET_FOLDER_NAME)
 end
 
-local function evaluateInput(rawText)
-    local text = tostring(rawText or ""):match("^%s*(.-)%s*$")
-    if text == "" then
-        return nil, "Введите путь или выражение"
-    end
-
-    if text:sub(1, 1) == "." then
-        text = "workspace" .. text
-    end
-
-    local env = {
-        workspace = workspace,
-        Workspace = workspace,
-        game = game,
-        Players = Players,
-        player = player,
-        LocalPlayer = player,
-    }
-    setmetatable(env, { __index = _G })
-
-    local fn, compileErr = loadstring("return " .. text)
-    if not fn then
-        fn, compileErr = loadstring(text)
-    end
-    if not fn then
-        return nil, "Ошибка в выражении: " .. tostring(compileErr)
-    end
-
-    if typeof(setfenv) == "function" then
-        pcall(setfenv, fn, env)
-    end
-
-    local ok, result = pcall(fn)
-    if not ok then
-        return nil, "Ошибка выполнения: " .. tostring(result)
-    end
-
-    return result, nil
+local function isCharacterPart(part)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character and part:IsDescendantOf(plr.Character) then
+			return true
+		end
+	end
+	return false
 end
 
-local function teleportToInput(rawText)
-    local target, err = evaluateInput(rawText)
-    if err then
-        return false, err
-    end
-    if not target then
-        return false, "Объект не найден (nil)"
-    end
+local function isValidPart(part, folder)
+	if not part or typeof(part) ~= "Instance" or not part:IsA("BasePart") then
+		return false
+	end
+	if not part.Parent or part:IsA("Terrain") or part.Anchored then
+		return false
+	end
+	if not folder or not part:IsDescendantOf(folder) then
+		return false
+	end
+	if part:FindFirstAncestor("ServerOwned!") then
+		return false
+	end
+	if isCharacterPart(part) then
+		return false
+	end
+	if part:FindFirstAncestorWhichIsA("Seat") or part:FindFirstAncestorWhichIsA("VehicleSeat") then
+		return false
+	end
+	return true
+end
 
-    local cf, cfErr = resolveTargetCFrame(target)
-    if not cf then
-        return false, cfErr or "У цели нет позиции"
-    end
+local function syncFolderParts()
+	local folder = getTargetFolder()
+	if not folder then
+		table.clear(capturedParts)
+		table.clear(capturedSet)
+		moveCursor = 1
+		return
+	end
 
-    local hrp = getHRP()
-    if not hrp then
-        return false, "Нет HumanoidRootPart"
-    end
+	local nextList = {}
+	local nextSet = {}
 
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
-    hrp.CFrame = cf
-    hrp.AssemblyLinearVelocity = Vector3.zero
+	for _, inst in ipairs(folder:GetDescendants()) do
+		if not nextSet[inst] and isValidPart(inst, folder) then
+			nextSet[inst] = true
+			table.insert(nextList, inst)
+		end
+	end
 
-    local name = typeof(target) == "Instance" and target.Name or typeof(target)
-    return true, "ТП к: " .. tostring(name)
+	capturedParts = nextList
+	capturedSet = nextSet
+	if #capturedParts == 0 then
+		moveCursor = 1
+	elseif moveCursor > #capturedParts then
+		moveCursor = 1
+	end
+end
+
+local function isAnyActive()
+	return ringEnabled or magnetEnabled
 end
 
 local guiRoot = getParentGui()
-local oldGui = guiRoot:FindFirstChild("QuickTpMenuGui")
+local oldGui = guiRoot:FindFirstChild("BabftRingGui")
 if oldGui then
-    oldGui:Destroy()
+	oldGui:Destroy()
 end
 
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "QuickTpMenuGui"
+screenGui.Name = "BabftRingGui"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiRoot
 
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Name = "ToggleButton"
-toggleBtn.Size = UDim2.fromOffset(110, 34)
-toggleBtn.Position = UDim2.new(1, -122, 0, 12)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(32, 34, 40)
-toggleBtn.TextColor3 = Color3.fromRGB(245, 245, 250)
+toggleBtn.Size = UDim2.new(0, 132, 0, 34)
+toggleBtn.Position = UDim2.new(1, -144, 0, 12)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 33, 40)
+toggleBtn.TextColor3 = Color3.fromRGB(245, 247, 252)
 toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 13
-toggleBtn.Text = "TP Menu"
+toggleBtn.TextSize = 12
+toggleBtn.Text = "traianuutcaa Ring"
 toggleBtn.Parent = screenGui
-
-local toggleCorner = Instance.new("UICorner")
-toggleCorner.CornerRadius = UDim.new(0, 8)
-toggleCorner.Parent = toggleBtn
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
 
 local panel = Instance.new("Frame")
-panel.Name = "MenuPanel"
-panel.Size = UDim2.fromOffset(290, 132)
-panel.Position = UDim2.new(1, -302, 0, 54)
-panel.BackgroundColor3 = Color3.fromRGB(24, 26, 31)
+panel.Size = UDim2.new(0, 244, 0, 154)
+panel.Position = UDim2.new(1, -256, 0, 54)
+panel.BackgroundColor3 = Color3.fromRGB(22, 24, 29)
 panel.BorderSizePixel = 0
 panel.Visible = true
 panel.Parent = screenGui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
 
-local panelCorner = Instance.new("UICorner")
-panelCorner.CornerRadius = UDim.new(0, 10)
-panelCorner.Parent = panel
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(60, 65, 78)
+stroke.Thickness = 1.2
+stroke.Parent = panel
 
-local panelStroke = Instance.new("UIStroke")
-panelStroke.Color = Color3.fromRGB(60, 64, 75)
-panelStroke.Thickness = 1
-panelStroke.Parent = panel
+local ringBtn = Instance.new("TextButton")
+ringBtn.Size = UDim2.new(1, -20, 0, 36)
+ringBtn.Position = UDim2.new(0, 10, 0, 10)
+ringBtn.BackgroundColor3 = Color3.fromRGB(58, 125, 255)
+ringBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ringBtn.Font = Enum.Font.GothamBold
+ringBtn.TextSize = 13
+ringBtn.Text = "Physics Ring: OFF"
+ringBtn.Parent = panel
+Instance.new("UICorner", ringBtn).CornerRadius = UDim.new(0, 7)
 
--- Поле ввода (слева сверху)
-local inputBox = Instance.new("TextBox")
-inputBox.Name = "PathInput"
-inputBox.Size = UDim2.new(1, -84, 0, 36)
-inputBox.Position = UDim2.fromOffset(10, 12)
-inputBox.BackgroundColor3 = Color3.fromRGB(38, 41, 49)
-inputBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-inputBox.PlaceholderColor3 = Color3.fromRGB(150, 155, 170)
-inputBox.PlaceholderText = "workspace.BallPitInvitations:GetChildren()[3]"
-inputBox.Text = ""
-inputBox.ClearTextOnFocus = false
-inputBox.Font = Enum.Font.Code
-inputBox.TextSize = 12
-inputBox.TextXAlignment = Enum.TextXAlignment.Left
-inputBox.Parent = panel
+local magnetBtn = Instance.new("TextButton")
+magnetBtn.Size = UDim2.new(1, -20, 0, 36)
+magnetBtn.Position = UDim2.new(0, 10, 0, 52)
+magnetBtn.BackgroundColor3 = Color3.fromRGB(145, 75, 215)
+magnetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+magnetBtn.Font = Enum.Font.GothamBold
+magnetBtn.TextSize = 13
+magnetBtn.Text = "Magnet + Noclip: OFF"
+magnetBtn.Parent = panel
+Instance.new("UICorner", magnetBtn).CornerRadius = UDim.new(0, 7)
 
-local inputCorner = Instance.new("UICorner")
-inputCorner.CornerRadius = UDim.new(0, 7)
-inputCorner.Parent = inputBox
-
-local inputPad = Instance.new("UIPadding")
-inputPad.PaddingLeft = UDim.new(0, 8)
-inputPad.PaddingRight = UDim.new(0, 8)
-inputPad.Parent = inputBox
-
--- Кнопка Clear (справа от поля ввода)
-local clearBtn = Instance.new("TextButton")
-clearBtn.Name = "ClearButton"
-clearBtn.Size = UDim2.fromOffset(58, 36)
-clearBtn.Position = UDim2.new(1, -68, 0, 12)
-clearBtn.BackgroundColor3 = Color3.fromRGB(65, 69, 82)
-clearBtn.TextColor3 = Color3.fromRGB(240, 242, 248)
-clearBtn.Font = Enum.Font.GothamBold
-clearBtn.TextSize = 12
-clearBtn.Text = "Clear"
-clearBtn.Parent = panel
-
-local clearCorner = Instance.new("UICorner")
-clearCorner.CornerRadius = UDim.new(0, 7)
-clearCorner.Parent = clearBtn
-
--- Кнопка телепорта
-local tpBtn = Instance.new("TextButton")
-tpBtn.Name = "TeleportButton"
-tpBtn.Size = UDim2.new(1, -20, 0, 36)
-tpBtn.Position = UDim2.fromOffset(10, 56)
-tpBtn.BackgroundColor3 = Color3.fromRGB(58, 125, 255)
-tpBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-tpBtn.Font = Enum.Font.GothamBold
-tpBtn.TextSize = 14
-tpBtn.Text = "Телепортироваться"
-tpBtn.Parent = panel
-
-local tpCorner = Instance.new("UICorner")
-tpCorner.CornerRadius = UDim.new(0, 7)
-tpCorner.Parent = tpBtn
-
--- Строка статуса
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Name = "StatusLabel"
-statusLabel.Size = UDim2.new(1, -20, 0, 24)
-statusLabel.Position = UDim2.fromOffset(10, 98)
+statusLabel.Size = UDim2.new(1, -20, 0, 48)
+statusLabel.Position = UDim2.new(0, 10, 0, 96)
 statusLabel.BackgroundTransparency = 1
-statusLabel.TextColor3 = Color3.fromRGB(185, 190, 205)
+statusLabel.TextColor3 = Color3.fromRGB(185, 193, 210)
 statusLabel.Font = Enum.Font.Gotham
 statusLabel.TextSize = 11
+statusLabel.TextWrapped = true
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
-statusLabel.Text = "Готово"
+statusLabel.Text = "Папка: traianuutcaa | Выкл"
 statusLabel.Parent = panel
 
+local function updateStatus()
+	local folder = getTargetFolder()
+	if not folder then
+		statusLabel.Text = "Папка traianuutcaa не найдена"
+		return
+	end
+	if not isAnyActive() then
+		statusLabel.Text = "Папка: traianuutcaa | Выкл"
+		return
+	end
+	local modeStr = magnetEnabled and "Магнит + Noclip" or string.format("Орбита: %d", RING_RADIUS)
+	statusLabel.Text = string.format("Блоков: %d | %s", #capturedParts, modeStr)
+end
+
 toggleBtn.MouseButton1Click:Connect(function()
-    panel.Visible = not panel.Visible
-    toggleBtn.Text = panel.Visible and "TP Menu" or "Open TP"
+	panel.Visible = not panel.Visible
 end)
 
-clearBtn.MouseButton1Click:Connect(function()
-    inputBox.Text = ""
-    statusLabel.Text = "Очищено"
-    statusLabel.TextColor3 = Color3.fromRGB(185, 190, 205)
+ringBtn.MouseButton1Click:Connect(function()
+	ringEnabled = not ringEnabled
+	if ringEnabled then
+		magnetEnabled = false
+		setCharacterNoclip(false)
+		magnetBtn.Text = "Magnet + Noclip: OFF"
+		magnetBtn.BackgroundColor3 = Color3.fromRGB(145, 75, 215)
+
+		ringBtn.Text = "Physics Ring: ON"
+		ringBtn.BackgroundColor3 = Color3.fromRGB(52, 175, 95)
+		syncFolderParts()
+		updateStatus()
+	else
+		ringBtn.Text = "Physics Ring: OFF"
+		ringBtn.BackgroundColor3 = Color3.fromRGB(58, 125, 255)
+		if not isAnyActive() then
+			table.clear(capturedParts)
+			table.clear(capturedSet)
+		end
+		updateStatus()
+	end
 end)
 
-tpBtn.MouseButton1Click:Connect(function()
-    local ok, msg = teleportToInput(inputBox.Text)
-    statusLabel.Text = msg
-    statusLabel.TextColor3 = ok and Color3.fromRGB(110, 230, 140) or Color3.fromRGB(255, 115, 115)
+magnetBtn.MouseButton1Click:Connect(function()
+	magnetEnabled = not magnetEnabled
+	if magnetEnabled then
+		ringEnabled = false
+		ringBtn.Text = "Physics Ring: OFF"
+		ringBtn.BackgroundColor3 = Color3.fromRGB(58, 125, 255)
+
+		setCharacterNoclip(true)
+		magnetBtn.Text = "Magnet + Noclip: ON"
+		magnetBtn.BackgroundColor3 = Color3.fromRGB(52, 175, 95)
+		syncFolderParts()
+		updateStatus()
+	else
+		setCharacterNoclip(false)
+		magnetBtn.Text = "Magnet + Noclip: OFF"
+		magnetBtn.BackgroundColor3 = Color3.fromRGB(145, 75, 215)
+		if not isAnyActive() then
+			table.clear(capturedParts)
+			table.clear(capturedSet)
+		end
+		updateStatus()
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if isAnyActive() then
+			if magnetEnabled then
+				setCharacterNoclip(true)
+			end
+			syncFolderParts()
+			updateStatus()
+		end
+		task.wait(SYNC_INTERVAL)
+	end
+end)
+
+RunService.Stepped:Connect(function()
+	if magnetEnabled then
+		setCharacterNoclip(true)
+	end
+end)
+
+RunService.Heartbeat:Connect(function(dt)
+	if not isAnyActive() then return end
+	local total = #capturedParts
+	if total == 0 then return end
+
+	local hrp = getHRP()
+	if not hrp then return end
+
+	local folder = getTargetFolder()
+	if not folder then return end
+
+	spinAngle += dt * ROTATION_SPEED
+	local steps = math.min(total, MAX_MOVE_PER_FRAME)
+
+	for _ = 1, steps do
+		if moveCursor > total then
+			moveCursor = 1
+		end
+
+		local i = moveCursor
+		local part = capturedParts[i]
+		moveCursor += 1
+
+		if isValidPart(part, folder) then
+			if magnetEnabled then
+				-- Лёгкий разброс вокруг точки игрока, чтобы куча не взрывалась в одной точке
+				local jitterAngle = i * 2.3999632 + spinAngle * 0.5
+				local jitterRadius = (i % 5) * 1.1
+				local goalPos = hrp.Position + Vector3.new(
+					math.cos(jitterAngle) * jitterRadius,
+					(i % 4) * 1.2,
+					math.sin(jitterAngle) * jitterRadius
+				)
+				local delta = goalPos - part.Position
+				local vel = delta * MAGNET_PULL_MULT + hrp.AssemblyLinearVelocity
+				if vel.Magnitude > MAGNET_MAX_VEL then
+					vel = vel.Unit * MAGNET_MAX_VEL
+				end
+
+				pcall(function()
+					part.AssemblyLinearVelocity = vel + Vector3.new(0, 3, 0)
+				end)
+			else
+				local theta = spinAngle + (i / total) * (math.pi * 2)
+				local offset = Vector3.new(
+					math.cos(theta) * RING_RADIUS,
+					RING_HEIGHT + math.sin(theta * 2 + i) * 1.5,
+					math.sin(theta) * RING_RADIUS
+				)
+
+				local goalPos = hrp.Position + offset
+				local delta = goalPos - part.Position
+				local vel = delta * RING_PULL_MULT + hrp.AssemblyLinearVelocity
+
+				local isLow = part.AssemblyLinearVelocity.Magnitude < 2 and math.abs(delta.Y) > 1.5
+				local extraLift = isLow and 12 or 4
+
+				if vel.Magnitude > MAX_VELOCITY then
+					vel = vel.Unit * MAX_VELOCITY
+				end
+
+				pcall(function()
+					part.AssemblyLinearVelocity = vel + Vector3.new(0, extraLift, 0)
+					part.AssemblyAngularVelocity = Vector3.new(
+						isLow and 6 or 0,
+						ROTATION_SPEED * 3,
+						isLow and -6 or 0
+					)
+				end)
+			end
+		end
+	end
 end)
